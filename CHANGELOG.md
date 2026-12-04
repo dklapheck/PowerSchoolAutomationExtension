@@ -2,6 +2,12 @@
 
 Repository history and prior documentation are the source for the entries below.
 
+## 3.8.1 — 2026-12-04
+
+- After submitting a batch log, stay on the student's log summary page. Confirm the matching student and newly created row containing the prepared note, then start the next entry without reopening the saved edit form.
+- Keep the summary tabs open and retain one-use submission claims, pause/resume/stop, and failure handling. Field choices remain checked before submission; saved edit forms are no longer reopened for readback.
+- Add regression checks that completion and refresh never navigate back to an edit form, and that summary/student/note mismatches stop the batch.
+
 ## 3.8.0 — 2026-12-04
 
 - Add an explicit **Submit all & keep tabs open** batch handoff from the roster archive dialog. A session-backed coordinator opens one log at a time, clicks Submit once, and starts the next only after reopening and verifying the newly saved record. Saved edit tabs remain open.

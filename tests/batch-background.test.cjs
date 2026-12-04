@@ -39,8 +39,9 @@ function fixture(storage = {}, tabs = []) {
   const worker = () => sender(storage[KEY].active.tabId);
   const claim = () => message({type: 'PS_BATCH_CLAIM', ...active(), studentFrn: '00123'}, worker());
   const saved = () => {
-    const url = ORIGIN + '/teachers/log.html?frn=008' + (storage[KEY].index + 100) + '&studentfrn=00123';
-    return message({type: 'PS_BATCH_SAVED', ...active(), reviewUrl: url, studentFrn: '00123'}, sender(storage[KEY].active.tabId, url));
+    const url = ORIGIN + '/teachers/studentpages/stride_log_summary.html?frn=00123';
+    const logUrl = ORIGIN + '/teachers/log.html?frn=008' + (storage[KEY].index + 100);
+    return message({type: 'PS_BATCH_SAVED', ...active(), reviewUrl: url, logUrl, studentFrn: '00123'}, sender(storage[KEY].active.tabId, url));
   };
   return {storage, tabs, updates, message, active, worker, claim, saved,
     close: async id => {removed(id); await new Promise(resolve => setImmediate(resolve));}};
@@ -56,6 +57,7 @@ test('starts one worker and opens the next only after saved-record verification;
   assert.equal(f.tabs.length, 1);
   assert.equal((await f.saved()).ok, true); assert.equal(f.tabs.length, 2);
   assert.equal(f.storage[KEY].entries[0].status, 'saved');
+  assert.equal(f.storage[KEY].entries[0].reviewUrl, ORIGIN + '/teachers/studentpages/stride_log_summary.html?frn=00123');
   assert.equal(f.storage[KEY].entries[0].url, undefined);
   await f.claim(); await f.saved();
   assert.equal(f.storage[KEY].status, 'complete'); assert.equal(f.tabs.length, 2);
@@ -75,8 +77,8 @@ test('claim is durable across worker suspension and duplicate claims cannot subm
 test('duplicate saved notifications do not advance twice or open extra tabs', async () => {
   const f = fixture(); await f.message({type: 'PS_BATCH_START', payload: payload(3)}, sender()); await f.claim();
   const from = f.worker(), old = f.active();
-  const reviewUrl = ORIGIN + '/teachers/log.html?frn=008100&studentfrn=00123'; from.url = reviewUrl;
-  const message = {type: 'PS_BATCH_SAVED', ...old, reviewUrl, studentFrn: '00123'};
+  const reviewUrl = ORIGIN + '/teachers/studentpages/stride_log_summary.html?frn=00123'; from.url = reviewUrl;
+  const message = {type: 'PS_BATCH_SAVED', ...old, reviewUrl, logUrl: ORIGIN + '/teachers/log.html?frn=008100', studentFrn: '00123'};
   const replies = await Promise.all([f.message(message, from), f.message(message, from)]);
   assert.equal(replies.filter(r => r.ok).length, 1); assert.equal(f.tabs.length, 2);
 });
@@ -131,10 +133,28 @@ test('wrong tabs, frames, sites, tokens, and requests cannot claim a submission'
 test('saved notification requires a real saved log URL in the same student/tab and follows a claim', async () => {
   const f = fixture(); await f.message({type: 'PS_BATCH_START', payload: payload()}, sender());
   assert.equal((await f.saved()).ok, false); await f.claim();
-  const reviewUrl = ORIGIN + '/teachers/log.html?frn=008100&studentfrn=00199';
-  assert.equal((await f.message({type: 'PS_BATCH_SAVED', ...f.active(), reviewUrl, studentFrn: '00199'},
+  const reviewUrl = ORIGIN + '/teachers/studentpages/stride_log_summary.html?frn=00199';
+  assert.equal((await f.message({type: 'PS_BATCH_SAVED', ...f.active(), reviewUrl,
+    logUrl: ORIGIN + '/teachers/log.html?frn=008100', studentFrn: '00199'},
     sender(f.worker().tab.id, reviewUrl))).ok, false);
   assert.equal(f.tabs.length, 1);
+});
+
+test('completion accepts only the matching summary page and rejects edit-form or unrelated log URLs', async () => {
+  const f = fixture(); await f.message({type: 'PS_BATCH_START', payload: payload()}, sender()); await f.claim();
+  const summary = ORIGIN + '/teachers/studentpages/stride_log_summary.html?frn=00123';
+  const log = ORIGIN + '/teachers/log.html?frn=008100';
+  for (const [reviewUrl, logUrl] of [
+    [log, log],
+    [summary.replace('00123', '00199'), log],
+    [summary, 'https://example.com/teachers/log.html?frn=008100'],
+    [summary, log + '&studentfrn=00199']
+  ]) {
+    const result = await f.message({type: 'PS_BATCH_SAVED', ...f.active(), reviewUrl, logUrl, studentFrn: '00123'},
+      sender(f.worker().tab.id, reviewUrl));
+    assert.equal(result.ok, false); assert.equal(f.tabs.length, 1);
+  }
+  assert.equal((await f.saved()).ok, true); assert.equal(f.tabs.length, 2);
 });
 
 test('invalid or repeated entries fail before any tab is created', async () => {

@@ -70,7 +70,7 @@ async function stop(batch, message) {
 async function openNext(batch) {
   if (batch.index >= batch.entries.length) {
     batch.status = 'complete';
-    batch.message = 'All logs saved and verified. Their edit tabs are still open.';
+    batch.message = 'All logs confirmed on their summary pages. Those tabs are still open.';
     batch.active = null;
     forgetPayloads(batch);
     await save(batch);
@@ -181,9 +181,15 @@ async function handle(message, sender) {
   }
   if (message.type === 'PS_BATCH_SAVED') {
     const review = new URL(message.reviewUrl);
+    const log = new URL(message.logUrl);
     if (batch.active.phase !== 'submitting' || review.origin !== PS_ORIGIN ||
         review.href !== new URL(sender.url).href || message.studentFrn !== batch.active.studentFrn ||
-        review.pathname !== '/teachers/log.html' || !/^008\d+$/.test(review.searchParams.get('frn') || '')) {
+        review.pathname.toLowerCase() !== '/teachers/studentpages/stride_log_summary.html' ||
+        review.searchParams.get('frn') !== batch.active.studentFrn ||
+        log.origin !== PS_ORIGIN || log.pathname.toLowerCase() !== '/teachers/log.html' ||
+        !/^008\d+$/.test(log.searchParams.get('frn') || '') ||
+        Number(log.searchParams.get('frn').slice(3)) <= 0 ||
+        (log.searchParams.has('studentfrn') && log.searchParams.get('studentfrn') !== batch.active.studentFrn)) {
       throw new Error('The saved log could not be verified.');
     }
     entry.status = 'saved'; entry.reviewUrl = review.href; delete entry.url;

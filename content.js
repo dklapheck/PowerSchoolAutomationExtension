@@ -721,61 +721,38 @@
       const url = new URL(link.getAttribute('href'), location.href);
       const id = url.searchParams.get('frn') || '';
       if (url.origin === location.origin && url.pathname.toLowerCase() === '/teachers/log.html' &&
-          /^008\d+$/.test(id) && Number(id.slice(3)) > 0) records.set(id, {id, url: url.href});
+          /^008\d+$/.test(id) && Number(id.slice(3)) > 0) {
+        records.set(id, {id, url: url.href, text: link.closest('tr')?.textContent || ''});
+      }
     }
     return [...records.values()];
   }
 
-  function savedFieldName(name, logId) {
-    // New UF controls use record -1; saved controls use the numeric log ID.
-    return /^UF-\d{6}-1$/.test(name) ? name.slice(0, -2) + logId.slice(3) : name;
-  }
-
   async function verifySavedBatchLog(state) {
-    if (state.phase === 'submitting') {
-      if (!location.pathname.toLowerCase().endsWith('/teachers/studentpages/stride_log_summary.html')) {
-        throw new Error('Submit did not return to Log Entries. Check this tab; the extension will not submit again.');
+    if (state.phase !== 'submitting' ||
+        !location.pathname.toLowerCase().endsWith('/teachers/studentpages/stride_log_summary.html')) {
+      throw new Error('Submit did not return to Log Entries. Check this tab; the extension will not submit again.');
+    }
+    assertBatchStudent(state);
+    if (!Array.isArray(state.priorLogIds)) throw new Error('The original log list was not recorded.');
+    const record = await waitFor(() => {
+      const fresh = savedLogLinks().filter(record => !state.priorLogIds.includes(record.id));
+      if (fresh.length > 1) throw new Error('More than one new log appeared. Check the saved log manually.');
+      if (!fresh[0] || !normalize(fresh[0].text)) return null;
+      if (!normalize(state.prepared?.note) || !normalize(fresh[0].text).includes(normalize(state.prepared.note))) {
+        throw new Error('The new summary entry does not match the prepared note. Check it manually.');
       }
-      assertBatchStudent(state);
-      if (!Array.isArray(state.priorLogIds)) throw new Error('The original log list was not recorded.');
-      const record = await waitFor(() => {
-        const fresh = savedLogLinks().filter(record => !state.priorLogIds.includes(record.id));
-        if (fresh.length > 1) throw new Error('More than one new log appeared. Check the saved log manually.');
-        return fresh[0];
-      }, 10000, 100, true);
-      state.phase = 'verifying'; state.savedLogId = record.id;
-      saveECCState(state);
-      location.assign(record.url);
-      return;
-    }
-    if (new URL(location.href).searchParams.get('frn') !== state.savedLogId) throw new Error('PowerSchool opened a different saved log.');
-    const logType = await waitFor(() => document.getElementById('logtype'));
-    const note = await waitFor(() => document.querySelector('textarea[name="' + savedFieldName('UF-008009-1', state.savedLogId) + '"]'));
-    const form = note.closest('form');
-    if (!form) throw new Error('The saved log form is unavailable.');
-    assertBatchStudent(state, form);
-    if (logType.value !== state.prepared.typeValue ||
-        document.querySelector('select[name="subtype"]')?.value !== state.prepared.subtypeValue ||
-        normalize(note.value) !== normalize(state.prepared.note)) {
-      throw new Error('The saved log does not match the prepared note or contact choices. Check it manually.');
-    }
-    const controls = [...form.querySelectorAll('input, select')];
-    for (const name of state.prepared.dateFields) {
-      const savedName = savedFieldName(name, state.savedLogId);
-      const matches = controls.filter(c => c.name === savedName || c.id === savedName);
-      if (matches.length !== 1 || comparableDate(matches[0].value) !== comparableDate(state.date)) {
-        throw new Error('The saved log date could not be verified.');
-      }
-    }
-    for (const {name, value} of state.settings?.extraDropdowns || []) {
-      const savedName = savedFieldName(name, state.savedLogId);
-      const matches = controls.filter(c => c.name === savedName || c.id === savedName);
-      if (matches.length !== 1 || matches[0].value !== value) throw new Error('A saved dropdown could not be verified.');
-    }
-    if (state.prepared.tagLabel) await selectConfiguredTag(logType, state.prepared.tagLabel, true);
-    await batchMessage(state, 'PS_BATCH_SAVED', {reviewUrl: location.href, studentFrn: state.studentFrn});
+      const student = new URL(fresh[0].url).searchParams.get('studentfrn');
+      if (student && student !== state.studentFrn) throw new Error('The new summary entry belongs to another student.');
+      return fresh[0];
+    }, 10000, 100, true);
+    // Confirm from the summary itself. Keep this page open; never navigate
+    // back into the saved edit form before starting the next batch entry.
+    await batchMessage(state, 'PS_BATCH_SAVED', {
+      reviewUrl: location.href, logUrl: record.url, studentFrn: state.studentFrn
+    });
     clearECCState();
-    setECCButton('Saved & verified — review or edit this log', 'ready');
+    setECCButton('Saved — log summary kept open', 'ready');
   }
 
   async function submitBatchLog(state, note, selections, dateFields, tagLabel) {

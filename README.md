@@ -1,17 +1,17 @@
 # PowerSchool Helper
 
-PowerSchool Helper prepares Demographics, Student Connection Call (SCC), Engagement Check Call (ECC), and Parent Contact workflows inside PowerSchool. It also adds the OR010 shortcut to PowerSchool teacher pages. Individual handoffs leave **Submit** to you. An explicitly started **Archive and Log All ECC** batch submits entries in sequence and keeps each saved log open for review and editing.
+PowerSchool Helper prepares Demographics, Student Connection Call (SCC), Engagement Check Call (ECC), and Parent Contact workflows inside PowerSchool. It also adds the OR010 shortcut to PowerSchool teacher pages. Individual handoffs leave **Submit** to you. An explicitly started **Archive and Log All ECC** batch submits entries in sequence and keeps each student's log summary open.
 
 Google Sheets is not in the extension manifest. The roster's Apps Script displays an explicit dialog, and the teacher clicks **Open PowerSchool** to open one tab containing a short-lived handoff in the URL hash.
 
 ## Installation and updating
 
-1. Download or clone version **3.8.0** from **main**.
+1. Download or clone version **3.8.1** from **main**.
 2. Open `chrome://extensions` or `edge://extensions`.
 3. Turn on **Developer mode**.
 4. Choose **Load unpacked** and select this repository folder.
 
-To update an existing unpacked installation, replace its files with the new repository version, return to the extensions page, and click **Reload**. Confirm the extension shows **3.8.0**. Include `background.js`, `batch.html`, and `batch.js` when updating. Close any looping PowerSchool tabs and start a fresh handoff from a newly generated roster dialog. If multiple copies of PowerSchool Helper are installed, disable the older copies. Updating GitHub alone does not update an installed unpacked extension.
+To update an existing unpacked installation, replace its files with the new repository version, return to the extensions page, and click **Reload**. Confirm the extension shows **3.8.1**. Include `background.js`, `batch.html`, and `batch.js` when updating. Close any looping PowerSchool tabs and start a fresh handoff from a newly generated roster dialog. If multiple copies of PowerSchool Helper are installed, disable the older copies. Updating GitHub alone does not update an installed unpacked extension.
 
 ## Archive and submit all ECC entries
 
@@ -23,8 +23,8 @@ only the checked entries, keeps the original notes, and returns individual links
 1. In the roster, choose **Update > Archive and Log All ECC**. Review the checked students, entries, notes, and dates, then click **Archive and Show Links**.
 2. Click **Submit all & keep tabs open**. This single click opens the batch progress page and starts the extension. Refreshing the Sheet or opening the archive review does not submit anything.
 3. The extension opens one entry, finds the exact student, fills the configured fields, and clicks the form's **Submit** once. If Type/Subtype choices need manual setup, it waits for your choices on that entry.
-4. It finds the newly saved log, reopens its edit page, and verifies the student context, complete note, Type/Subtype, configured dates, dropdowns, and tag before starting the next entry. That edit tab stays open. Multiple entries for one student remain separate logs and tabs.
-5. Review or edit the saved logs. An edit to a saved log requires another **Submit**. Use **Pause after current entry** before editing other PowerSchool tabs; **Resume** continues with the next unstarted entry. **Stop batch** keeps the open tabs and starts no more entries.
+4. After Submit returns to the student's log summary, it confirms the matching student and a newly created log row containing the prepared note, then starts the next entry. It stays on the summary page and never reopens the saved edit form. Multiple entries for one student remain separate logs and summary tabs. Field choices are checked while preparing the form; this version does not read them back from a saved edit form.
+5. Review the saved logs from their summaries. If you want to edit one, open its log link manually and **Submit** your changes. Use **Pause after current entry** before editing other PowerSchool tabs; **Resume** continues with the next unstarted entry. **Stop batch** keeps the open tabs and starts no more entries.
 
 The progress page distinguishes **pending**, **preparing**, **submission
 unconfirmed**, **saved**, and **needs attention**. A click is not counted as a
@@ -62,7 +62,7 @@ Version 3.6.2 uses the actual Demographics destination URL, including custom pag
 
 The three supported date fields are **Date & Time**, **Incident Date**, and **Action Date**. Only the date portion is supplied. The extension does not fill the time portion or **Action Taken End Date**.
 
-Search results must match the complete Student Number. The extension rejects ambiguous matches and opens the student's information page before navigating to Log Entries. For individual handoffs, finish one log before opening another. The batch coordinator processes one active entry at a time while keeping already saved edit tabs open.
+Search results must match the complete Student Number. The extension rejects ambiguous matches and opens the student's information page before navigating to Log Entries. For individual handoffs, finish one log before opening another. The batch coordinator processes one active entry at a time while keeping completed log summary tabs open.
 
 If the supplied Type, Subtype, date field, extra dropdown, or tag is missing, ambiguous, or rejected by PowerSchool, the extension stops, preserves the pending work when appropriate, and displays an error before clicking Submit. A batch that cannot verify a submission also stops and reports that uncertainty.
 
@@ -137,17 +137,17 @@ These tests use a simulated DOM. They do not prove live Google Sheets behavior, 
 - [ ] Parent Contact fills its own settings and all three dates; blank Type/Subtype settings request manual choices without reusing SCC choices.
 - [ ] A signed-out handoff resumes after authentication in the same tab.
 - [ ] Individual Demographics, SCC, ECC, and Parent Contact handoffs never click **Submit**.
-- [ ] A newly archived two-entry batch opens one active log at a time, submits each once, verifies the saved record, and leaves both edit tabs open.
+- [ ] A newly archived two-entry batch opens one active log at a time, submits each once, confirms the new row and note on the matching student's summary, and leaves both summary tabs open without navigating back to either edit form.
 - [ ] Pause holds the next unstarted entry; Resume starts it; Stop keeps open tabs without opening more.
 - [ ] Missing fields, a failed save, ambiguous new logs, or a student mismatch stops the batch without a retry.
-- [ ] Reopening the same batch launcher or refreshing a saved edit tab does not create another log.
+- [ ] Reopening the same batch launcher or refreshing a completed summary tab does not create another log or open an edit form.
 
 ## Troubleshooting
 
 - **The dialog does not appear:** confirm that the Apps Script project is the dialog-handoff version, refresh the Sheet, and retry with a valid student or SCC/ECC selection.
 - **The button does not open a tab:** allow the user-initiated PowerSchool link if the browser blocks it, then click the button again from a newly generated dialog.
 - **PowerSchool opens but does not continue:** reload the unpacked extension and start a fresh handoff. The extension keeps a short-lived recovery backup for SSO redirects.
-- **Demographics keeps reloading:** confirm **3.8.0** is loaded, disable any older duplicate PowerSchool Helper installations, close the looping tabs, and open a newly generated dialog. This version includes the 3.6.2 fix that stops after an unexpected final-navigation redirect; use **Copy error** if that message appears.
+- **Demographics keeps reloading:** confirm **3.8.1** is loaded, disable any older duplicate PowerSchool Helper installations, close the looping tabs, and open a newly generated dialog. This version includes the 3.6.2 fix that stops after an unexpected final-navigation redirect; use **Copy error** if that message appears.
 - **A field cannot be selected:** verify the current values in the roster's PowerSchool Settings table and compare them with the live PowerSchool form.
 - **A batch says submission unconfirmed:** inspect that tab and its saved logs before submitting anything manually. The extension will not retry the click or start the next entry.
 - **The batch button is missing:** sync `EccBulkDialog.html` from 12_Roster to live Apps Script, reload the Sheet, and generate a new archive review.

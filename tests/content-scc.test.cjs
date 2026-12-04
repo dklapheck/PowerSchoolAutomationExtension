@@ -113,7 +113,11 @@ function fixture({
       ? [logType, subtype, pagePicker, tagSelect, dateInput, incidentDate, actionDate]
       : selector === 'select' ? [logType, subtype, pagePicker, tagSelect]
         : selector === 'tr' ? searchRows
-          : selector === 'a[href]' ? logRecords.map(href => ({href, getAttribute: () => href})) : [],
+          : selector === 'a[href]' ? logRecords.map(record => {
+            const href = typeof record === 'string' ? record : record.url;
+            const text = typeof record === 'string' ? 'Contact: ' + NOTE : record.text;
+            return {href, getAttribute: () => href, closest: () => ({textContent: text})};
+          }) : [],
     createElement: () => makeElement()
   };
   const encoded = Buffer.from(JSON.stringify({
@@ -687,36 +691,32 @@ const newLogQuery = '?frn=008-1&studentfrn=00123';
 const oldLogUrl = '/teachers/log.html?frn=00811&studentfrn=00123';
 const savedLogUrl = '/teachers/log.html?frn=00812&studentfrn=00123';
 
-test('batch submits once, finds the new saved record, verifies all fields, and leaves its edit page open', async () => {
+test('batch submits once, confirms the new record on the summary, and never reopens its edit page', async () => {
   const messages = [], runtime = async m => {messages.push(m); return {ok: true};};
   const first = fixture({...withState(batchState()), search: newLogQuery, original: 'Contact: Note', runtime, duplicateSubmit: true});
   await waitFor(() => first.submits === 1);
   assert.deepEqual(messages.map(m => m.type), ['PS_BATCH_GUARD', 'PS_BATCH_CLAIM']);
   assert.equal(messages[1].studentFrn, '00123');
-  assert.equal(first.noteBox.value, 'Contact: ' + NOTE);
   const submitting = JSON.parse(first.session.get(BATCH_WORKFLOW_KEY));
   assert.equal(submitting.phase, 'submitting');
 
   const summary = fixture({...withState(submitting), runtime,
     pathname: '/teachers/studentpages/stride_log_summary.html', search: '?frn=00123',
     logRecords: [oldLogUrl, savedLogUrl, savedLogUrl]});
-  await waitFor(() => summary.assignments.length === 1);
-  assert.equal(summary.assignments[0], 'https://californiak12.powerschool.com' + savedLogUrl);
+  await waitFor(() => summary.button?.textContent === 'Saved — log summary kept open');
+  assert.deepEqual(summary.assignments, []);
   assert.equal(summary.submits, 0);
-  const verifying = JSON.parse(summary.session.get(BATCH_WORKFLOW_KEY));
-  assert.equal(verifying.phase, 'verifying'); assert.equal(verifying.savedLogId, '00812');
-
-  const saved = fixture({...withState(verifying), runtime, search: '?frn=00812', savedRecordId: '00812', identityInAction: true,
-    original: 'Contact: ' + NOTE, initialType: '1187', initialSubtype: 'GE:ECC', initialDate: '9/18/2026'});
-  await waitFor(() => saved.button?.textContent === 'Saved & verified — review or edit this log');
-  assert.equal(messages.filter(m => m.type === 'PS_BATCH_SAVED').length, 1);
-  assert.equal(saved.submits, 0); assert.deepEqual(saved.assignments, []);
-  assert.equal(saved.session.has(BATCH_WORKFLOW_KEY), false);
-  assert.equal(saved.noteBox.value, 'Contact: ' + NOTE);
-  const refreshed = fixture({hash: '', sessionStored: Object.fromEntries(saved.session), search: '?frn=00812&studentfrn=00123', runtime});
+  assert.equal(summary.session.has(BATCH_WORKFLOW_KEY), false);
+  const saved = messages.filter(m => m.type === 'PS_BATCH_SAVED');
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].reviewUrl, 'https://californiak12.powerschool.com/teachers/studentpages/stride_log_summary.html?frn=00123');
+  assert.equal(saved[0].logUrl, 'https://californiak12.powerschool.com' + savedLogUrl);
+  const refreshed = fixture({hash: '', sessionStored: Object.fromEntries(summary.session),
+    pathname: '/teachers/studentpages/stride_log_summary.html', search: '?frn=00123', runtime});
   await new Promise(resolve => setTimeout(resolve, 25));
-  assert.equal(refreshed.submits, 0);
+  assert.equal(refreshed.submits, 0); assert.deepEqual(refreshed.assignments, []);
   assert.equal(messages.filter(m => m.type === 'PS_BATCH_CLAIM').length, 1);
+  assert.equal(messages.filter(m => m.type === 'PS_BATCH_SAVED').length, 1);
 });
 
 for (const [label, options] of [
@@ -770,24 +770,29 @@ test('ambiguous new saved logs stop before picking an arbitrary record', async (
 });
 
 for (const [label, changes] of [
-  ['note', {original: 'Different saved note'}],
-  ['type', {initialType: 'SCC_TYPE'}],
-  ['subtype', {initialSubtype: 'SCC_PARENT'}],
-  ['date', {initialDate: '9/17/2026'}],
-  ['student', {identity: '00199'}]
+  ['note', {logRecords: [oldLogUrl, {url: savedLogUrl, text: 'Different saved note'}]}],
+  ['student summary', {search: '?frn=00199'}],
+  ['linked student', {logRecords: [oldLogUrl, '/teachers/log.html?frn=00812&studentfrn=00199']}]
 ]) {
-  test('saved ' + label + ' mismatch does not advance the batch or submit again', async () => {
-    const messages = [], state = batchState({phase: 'verifying', savedLogId: '00812',
-      prepared: {typeValue: '1187', subtypeValue: 'GE:ECC', note: 'Contact: ' + NOTE,
-        dateFields: ['entryLogDate', 'UF-008019-1', 'UF-008041-1'], tagLabel: ''}});
-    const env = fixture({...withState(state), search: '?frn=00812', savedRecordId: '00812', identityInAction: true,
-      original: 'Contact: ' + NOTE, initialType: '1187', initialSubtype: 'GE:ECC', initialDate: '9/18/2026', ...changes,
+  test('summary ' + label + ' mismatch stops without opening an edit form or advancing', async () => {
+    const messages = [];
+    const state = batchState({phase: 'submitting', prepared: {note: 'Contact: ' + NOTE}});
+    const env = fixture({...withState(state),
+      pathname: '/teachers/studentpages/stride_log_summary.html', search: '?frn=00123',
+      logRecords: [oldLogUrl, savedLogUrl], ...changes,
       runtime: async m => {messages.push(m); return {ok: true};}});
     await waitFor(() => env.button?.textContent === 'Batch stopped — check this log');
     assert.equal(messages.some(m => m.type === 'PS_BATCH_SAVED'), false);
-    assert.equal(env.submits, 0);
+    assert.equal(env.submits, 0); assert.deepEqual(env.assignments, []);
   });
 }
+
+test('legacy edit-verification state never triggers another navigation or submission', async () => {
+  const env = fixture({...withState(batchState({phase: 'verifying', savedLogId: '00812'})),
+    search: '?frn=00812', savedRecordId: '00812', identityInAction: true});
+  await waitFor(() => env.button?.textContent === 'Batch stopped — check this log');
+  assert.deepEqual(env.assignments, []); assert.equal(env.submits, 0);
+});
 
 test('batch launcher strips its hash and sends one batch message without filling or submitting a log', async () => {
   const messages = [], data = {id: 'review-1', entries: []};

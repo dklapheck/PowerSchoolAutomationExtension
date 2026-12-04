@@ -10,8 +10,8 @@ const manifest = JSON.parse(fs.readFileSync(
   'utf8'
 ));
 
-test('manifest 3.8.0 limits batch coordination to extension messages without new site or tabs permissions', () => {
-  assert.equal(manifest.version, '3.8.0');
+test('manifest 3.8.1 limits batch coordination to extension messages without new site or tabs permissions', () => {
+  assert.equal(manifest.version, '3.8.1');
   assert.deepEqual(manifest.background, {service_worker: 'background.js'});
   const matches = manifest.content_scripts.flatMap(script => script.matches || []);
   const scripts = manifest.content_scripts.flatMap(script => script.js || []);
