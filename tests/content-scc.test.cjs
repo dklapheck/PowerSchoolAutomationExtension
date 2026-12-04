@@ -14,7 +14,10 @@ function fixture({
   original = 'PowerSchool header', note = NOTE, settings, outcome, attemptNumber,
   pathname = '/teachers/log.html', search = '', hash,
   pageOptions = [], pageValue = '', date = '9/18/2026', searchRows = [],
-  authenticatedInitially = false
+  authenticatedInitially = false, runtime, logRecords = [],
+  initialType = '', initialSubtype = '', initialDate = '',
+  formValid = true, submitDisabled = false, showSubmit = true, identity = '00123',
+  duplicateSubmit = false, savedRecordId, identityInAction = false
 } = {}) {
   const elements = new Map();
   const session = new Map(Object.entries(sessionStored));
@@ -26,6 +29,8 @@ function fixture({
   let submits = 0;
   let authenticated = authenticatedInitially;
   let signInObserver = null;
+  const longTimers = [];
+  let logForm;
   const makeElement = () => ({
     style: {},
     children: [],
@@ -34,6 +39,8 @@ function fixture({
     remove() { elements.delete(this.id); },
     dispatchEvent() {},
     setAttribute() {},
+    getAttribute() { return null; },
+    closest: () => logForm,
     scrollIntoView() {},
     focus() {},
     submit() { submits++; }
@@ -49,6 +56,7 @@ function fixture({
   }
   const logType = makeSelect([['', 'Choose Type'], ['1187', 'Student Contact'], ['SCC_TYPE', 'Student Connection Call']]);
   const subtype = makeSelect([['', 'Choose Subtype'], ['GE:ECC', 'ECC'], ['SCC_PARENT', 'Parent Connection Call']]);
+  logType.value = initialType; subtype.value = initialSubtype;
   const pagePicker = makeSelect(pageOptions || []);
   pagePicker.value = pageValue;
   const tagSelect = makeSelect([
@@ -72,6 +80,23 @@ function fixture({
   actionDate.value = '';
   const noteBox = makeElement();
   noteBox.value = original;
+  dateInput.value = incidentDate.value = actionDate.value = initialDate;
+  const submitButton = {...makeElement(), type: 'submit', name: 'btnSubmit', disabled: submitDisabled, click() {submits++;}};
+  const secondSubmit = {...submitButton};
+  const identityInput = {name: 'studentfrn', value: identity};
+  logForm = {...makeElement(), action: identityInAction ? '/teachers/studentpages/stride_log_summary.html?frn=' + identity : '/teachers/log.html',
+    checkValidity: () => formValid,
+    querySelectorAll: selector => selector === '#btnSubmit' ? (showSubmit ? (duplicateSubmit ? [submitButton, secondSubmit] : [submitButton]) : [])
+      : selector === 'input' ? (identityInAction ? [] : [identityInput])
+      : selector === 'input, select' ? [logType, subtype, pagePicker, tagSelect, dateInput, incidentDate, actionDate]
+      : selector === 'select' ? [logType, subtype, pagePicker, tagSelect] : []};
+  const newLog = {href: '/teachers/log.html?frn=008-1&studentfrn=' + identity,
+    getAttribute() {return this.href;}};
+  if (savedRecordId) {
+    incidentDate.name = 'UF-008019' + savedRecordId.slice(3);
+    actionDate.name = 'UF-008041' + savedRecordId.slice(3);
+    dateInput.name = 'UF-008005' + savedRecordId.slice(3);
+  }
   const schoolPicker = { textContent: 'CAVA-SO' };
   const document = {
     body, documentElement: {}, title: 'New Log',
@@ -80,16 +105,19 @@ function fixture({
       id === 'school_picker_teacherSchoolPicker_toggle_btn' && authenticated
         ? schoolPicker : elements.get(id) ?? null,
     querySelector: selector => selector === 'select[name="subtype"]'
-      ? subtype : selector === 'textarea[name="UF-008009-1"]' ? noteBox
-        : selector === 'select[name="page"]' && pageOptions !== null ? pagePicker : null,
+      ? subtype : selector === 'textarea[name="UF-008009-1"]' ||
+        (savedRecordId && selector === 'textarea[name="UF-008009' + savedRecordId.slice(3) + '"]') ? noteBox
+        : selector === 'select[name="page"]' && pageOptions !== null ? pagePicker
+          : selector === 'a#btnNew[href*="/teachers/log.html"]' ? newLog : null,
     querySelectorAll: selector => selector === 'input, select'
       ? [logType, subtype, pagePicker, tagSelect, dateInput, incidentDate, actionDate]
       : selector === 'select' ? [logType, subtype, pagePicker, tagSelect]
-        : selector === 'tr' ? searchRows : [],
+        : selector === 'tr' ? searchRows
+          : selector === 'a[href]' ? logRecords.map(href => ({href, getAttribute: () => href})) : [],
     createElement: () => makeElement()
   };
   const encoded = Buffer.from(JSON.stringify({
-    v: 1, studentNumber: '12345678', date, note, settings, outcome, attemptNumber
+    v: 1, requestId: 'request-1', studentNumber: '12345678', date, note, settings, outcome, attemptNumber
   })).toString('base64url');
   const locationHash = typeof hash === 'string'
     ? hash : '#' + kind.toLowerCase() + '=' + encoded;
@@ -111,7 +139,7 @@ function fixture({
       setItem: (key, value) => session.set(key, String(value)),
       removeItem: key => session.delete(key)
     },
-    chrome: { storage: { local: {
+    chrome: {runtime: {sendMessage: async message => runtime ? runtime(message) : {ok: true}}, storage: { local: {
       get: async defaults => ({ ...defaults, ...storage }),
       set: async values => Object.assign(storage, values),
       remove: async keys => {
@@ -121,7 +149,8 @@ function fixture({
     Event: class { constructor(type) { this.type = type; } },
     MutationObserver: FakeObserver,
     navigator: { clipboard: { writeText: async value => { clipboard.push(value); } } },
-    URL, TextDecoder, Uint8Array, atob, setInterval, clearInterval, setTimeout,
+    URL, TextDecoder, Uint8Array, atob, setInterval, clearInterval,
+    setTimeout: (fn, ms) => ms === 15000 ? longTimers.push(fn) : setTimeout(fn, ms),
     console: {
       log: (...args) => consoleEntries.push(args),
       error: (...args) => consoleEntries.push(args)
@@ -131,6 +160,7 @@ function fixture({
   return {
     logType, subtype, noteBox, dateInput, incidentDate, actionDate,
     tagSelect, storage, session, assignments, consoleEntries, clipboard,
+    expireSubmission: () => longTimers.forEach(fn => fn()),
     get settingsPanel() { return elements.get('ps-helper-settings-panel'); },
     completeSignIn() {
       authenticated = true;
@@ -643,3 +673,137 @@ test('configured Settings show no copy panel; an unknown workflow name falls bac
   await waitFor(() => env.button?.textContent === 'Parent Contact ready — review & Submit');
   assert.equal(env.settingsPanel, undefined);
 });
+
+
+const BATCH_WORKFLOW_KEY = 'ps_ecc_workflow_payload_v1';
+function batchState(patch = {}) {
+  return {kind: 'ECC', requestId: 'request-1', studentNumber: '12345678', studentFrn: '00123',
+    date: '9/18/2026', note: NOTE, outcome: 'ECC Attempt', attemptNumber: null, stepCount: 0,
+    settings: {typeValue: '1187', subtypeValue: 'GE:ECC', dateFields: ['entryLogDate', 'UF-008019-1', 'UF-008041-1']},
+    priorLogIds: ['00811'], batch: {id: 'review-1', token: 'worker-token', index: 0}, ...patch};
+}
+const withState = state => ({hash: '', sessionStored: {[BATCH_WORKFLOW_KEY]: JSON.stringify(state)}});
+const newLogQuery = '?frn=008-1&studentfrn=00123';
+const oldLogUrl = '/teachers/log.html?frn=00811&studentfrn=00123';
+const savedLogUrl = '/teachers/log.html?frn=00812&studentfrn=00123';
+
+test('batch submits once, finds the new saved record, verifies all fields, and leaves its edit page open', async () => {
+  const messages = [], runtime = async m => {messages.push(m); return {ok: true};};
+  const first = fixture({...withState(batchState()), search: newLogQuery, original: 'Contact: Note', runtime, duplicateSubmit: true});
+  await waitFor(() => first.submits === 1);
+  assert.deepEqual(messages.map(m => m.type), ['PS_BATCH_GUARD', 'PS_BATCH_CLAIM']);
+  assert.equal(messages[1].studentFrn, '00123');
+  assert.equal(first.noteBox.value, 'Contact: ' + NOTE);
+  const submitting = JSON.parse(first.session.get(BATCH_WORKFLOW_KEY));
+  assert.equal(submitting.phase, 'submitting');
+
+  const summary = fixture({...withState(submitting), runtime,
+    pathname: '/teachers/studentpages/stride_log_summary.html', search: '?frn=00123',
+    logRecords: [oldLogUrl, savedLogUrl, savedLogUrl]});
+  await waitFor(() => summary.assignments.length === 1);
+  assert.equal(summary.assignments[0], 'https://californiak12.powerschool.com' + savedLogUrl);
+  assert.equal(summary.submits, 0);
+  const verifying = JSON.parse(summary.session.get(BATCH_WORKFLOW_KEY));
+  assert.equal(verifying.phase, 'verifying'); assert.equal(verifying.savedLogId, '00812');
+
+  const saved = fixture({...withState(verifying), runtime, search: '?frn=00812', savedRecordId: '00812', identityInAction: true,
+    original: 'Contact: ' + NOTE, initialType: '1187', initialSubtype: 'GE:ECC', initialDate: '9/18/2026'});
+  await waitFor(() => saved.button?.textContent === 'Saved & verified — review or edit this log');
+  assert.equal(messages.filter(m => m.type === 'PS_BATCH_SAVED').length, 1);
+  assert.equal(saved.submits, 0); assert.deepEqual(saved.assignments, []);
+  assert.equal(saved.session.has(BATCH_WORKFLOW_KEY), false);
+  assert.equal(saved.noteBox.value, 'Contact: ' + NOTE);
+  const refreshed = fixture({hash: '', sessionStored: Object.fromEntries(saved.session), search: '?frn=00812&studentfrn=00123', runtime});
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(refreshed.submits, 0);
+  assert.equal(messages.filter(m => m.type === 'PS_BATCH_CLAIM').length, 1);
+});
+
+for (const [label, options] of [
+  ['another student', {search: '?frn=008-1&studentfrn=00199', identity: '00199'}],
+  ['existing saved log', {search: '?frn=00812&studentfrn=00123'}],
+  ['missing Submit', {showSubmit: false}],
+  ['disabled Submit', {submitDisabled: true}],
+  ['a required field', {formValid: false}]
+]) {
+  test('batch stops before clicking Submit for ' + label, async () => {
+    const messages = [];
+    const env = fixture({...withState(batchState()), search: newLogQuery, original: 'Contact: Note', ...options,
+      runtime: async m => {messages.push(m); return {ok: true};}});
+    await waitFor(() => env.button?.textContent === 'Batch stopped — check this log');
+    assert.equal(env.submits, 0); assert.equal(messages.some(m => m.type === 'PS_BATCH_CLAIM'), false);
+    assert.equal(messages.some(m => m.type === 'PS_BATCH_FAILED'), true);
+    if (label === 'another student' || label === 'existing saved log') assert.equal(env.noteBox.value, 'Contact: Note');
+  });
+}
+
+test('background denial stops an inactive batch tab before it changes the form', async () => {
+  const env = fixture({...withState(batchState()), search: newLogQuery, original: 'Contact: Note',
+    runtime: async () => ({ok: false, error: 'This tab is not active.'})});
+  await waitFor(() => env.button?.textContent === 'Batch stopped — check this log');
+  assert.equal(env.noteBox.value, 'Contact: Note'); assert.equal(env.submits, 0);
+});
+
+test('reloading an unconfirmed submission stops without clicking again', async () => {
+  const state = batchState({phase: 'submitting'});
+  const env = fixture({...withState(state), search: newLogQuery, original: 'Contact: ' + NOTE});
+  await waitFor(() => env.button?.textContent === 'Batch stopped — check this log');
+  assert.equal(env.submits, 0);
+  assert.match(env.session.get('ps_helper_last_error_v1'), /will not submit again/);
+});
+
+test('a submission timeout reports uncertainty instead of retrying', async () => {
+  const env = fixture({...withState(batchState()), search: newLogQuery, original: 'Contact: Note'});
+  await waitFor(() => env.submits === 1);
+  env.expireSubmission();
+  assert.equal(env.button.textContent, 'Batch stopped — check this log');
+  assert.equal(env.submits, 1);
+});
+
+test('ambiguous new saved logs stop before picking an arbitrary record', async () => {
+  const env = fixture({...withState(batchState({phase: 'submitting'})),
+    pathname: '/teachers/studentpages/stride_log_summary.html', search: '?frn=00123',
+    logRecords: [oldLogUrl, savedLogUrl, '/teachers/log.html?frn=00813&studentfrn=00123']});
+  await waitFor(() => env.button?.textContent === 'Batch stopped — check this log');
+  assert.equal(env.assignments.length, 0); assert.equal(env.submits, 0);
+  assert.match(env.session.get('ps_helper_last_error_v1'), /More than one new log/);
+});
+
+for (const [label, changes] of [
+  ['note', {original: 'Different saved note'}],
+  ['type', {initialType: 'SCC_TYPE'}],
+  ['subtype', {initialSubtype: 'SCC_PARENT'}],
+  ['date', {initialDate: '9/17/2026'}],
+  ['student', {identity: '00199'}]
+]) {
+  test('saved ' + label + ' mismatch does not advance the batch or submit again', async () => {
+    const messages = [], state = batchState({phase: 'verifying', savedLogId: '00812',
+      prepared: {typeValue: '1187', subtypeValue: 'GE:ECC', note: 'Contact: ' + NOTE,
+        dateFields: ['entryLogDate', 'UF-008019-1', 'UF-008041-1'], tagLabel: ''}});
+    const env = fixture({...withState(state), search: '?frn=00812', savedRecordId: '00812', identityInAction: true,
+      original: 'Contact: ' + NOTE, initialType: '1187', initialSubtype: 'GE:ECC', initialDate: '9/18/2026', ...changes,
+      runtime: async m => {messages.push(m); return {ok: true};}});
+    await waitFor(() => env.button?.textContent === 'Batch stopped — check this log');
+    assert.equal(messages.some(m => m.type === 'PS_BATCH_SAVED'), false);
+    assert.equal(env.submits, 0);
+  });
+}
+
+test('batch launcher strips its hash and sends one batch message without filling or submitting a log', async () => {
+  const messages = [], data = {id: 'review-1', entries: []};
+  const env = fixture({hash: '#eccbatch=' + Buffer.from(JSON.stringify(data)).toString('base64url'),
+    runtime: async m => {messages.push(m); return {ok: true};}});
+  await waitFor(() => messages.length === 1);
+  assert.equal(messages[0].type, 'PS_BATCH_START');
+  assert.equal(env.submits, 0); assert.equal(env.session.has(BATCH_WORKFLOW_KEY), false);
+  assert.equal(env.noteBox.value, 'PowerSchool header');
+});
+
+test('an ordinary handoff cannot enable automatic submission with an autoSubmit flag', async () => {
+  const data = {requestId: 'ordinary', studentNumber: '12345678', date: '9/18/2026', note: NOTE, autoSubmit: true};
+  const env = fixture({kind: 'ECC', original: 'Contact: Note',
+    hash: '#ecc=' + Buffer.from(JSON.stringify(data)).toString('base64url')});
+  await waitFor(() => env.button?.textContent === 'ECC ready — review & Submit');
+  assert.equal(env.submits, 0);
+});
+

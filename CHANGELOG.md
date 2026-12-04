@@ -2,6 +2,14 @@
 
 Repository history and prior documentation are the source for the entries below.
 
+## 3.8.0 — 2026-12-04
+
+- Add an explicit **Submit all & keep tabs open** batch handoff from the roster archive dialog. A session-backed coordinator opens one log at a time, clicks Submit once, and starts the next only after reopening and verifying the newly saved record. Saved edit tabs remain open.
+- Verify the student context, note, Type/Subtype, configured dates, extra dropdowns, and tag. Stop on failed or ambiguous confirmation without automatically retrying a submission.
+- Add a progress page with saved/unconfirmed/pending states, pause after the current entry, resume, and stop. Preserve open tabs and prevent duplicate claims or repeated launchers from replaying entries during the browser session.
+- Retain manual submission for individual ECC, SCC, and Parent Contact links. Keep the existing site scope and `storage` permission; do not add Sheets injection or the broad `tabs` permission.
+- Requires the matching `EccBulkDialog.html` from 12_Roster. Source archives and PowerSchool saved-log verification remain separate operations.
+
 ## 3.7.1 — 2026-11-20
 
 - After Log Type and Subtype are chosen by hand (blank Settings), show a panel with the chosen values and Copy buttons, to paste into that workflow's PowerSchoolSettings row on Info. **Copy both** puts a tab between them so one paste fills two side-by-side cells. The panel holds no student data.
@@ -97,3 +105,4 @@ Repository history and prior documentation are the source for the entries below.
 ## 3.1.1 — 2026-09-18
 
 - Improved ECC handoff status reporting and split-toast detection.
+

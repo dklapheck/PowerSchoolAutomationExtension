@@ -10,7 +10,8 @@
   // - Makes no outside network requests.
   // - Handoff payloads are removed from the URL immediately and kept in
   //   PowerSchool sessionStorage with a short-lived sign-in recovery backup.
-  // - ECC, SCC and Parent Contact workflows NEVER click Submit.
+  // - Individual handoffs remain manual. Only the active, explicitly started
+  //   ECC batch can claim one Submit, then verify the saved record.
   // ============================================================
 
   const SONOMA_CODE = 'CAVA-SO';
@@ -568,6 +569,9 @@
 
       const state = {
         kind,
+        batch: payload.batch && typeof payload.batch === 'object'
+          ? {id: String(payload.batch.id || ''), token: String(payload.batch.token || ''), index: payload.batch.index}
+          : null,
         requestId: String(payload.requestId || '').trim(),
         studentNumber,
         date,
@@ -670,8 +674,147 @@
   }
 
   function clearECCState() {
+    const batch = loadECCState()?.batch;
     sessionStorage.removeItem(ECC_STORAGE_KEY);
-    chrome.storage.local.remove(PENDING_HANDOFF_STORAGE_KEY).catch(() => {});
+    if (!batch) chrome.storage.local.remove(PENDING_HANDOFF_STORAGE_KEY).catch(() => {});
+  }
+
+  async function batchMessage(state, type, extra = {}) {
+    const result = await chrome.runtime.sendMessage({type, batchId: state.batch.id,
+      token: state.batch.token, requestId: state.requestId, ...extra});
+    if (!result?.ok) throw new Error(result?.error || 'The batch stopped. Nothing was retried.');
+    return result;
+  }
+
+  async function importBatchFromHash() {
+    if (!location.hash.startsWith('#eccbatch=')) return false;
+    const encoded = location.hash.slice('#eccbatch='.length);
+    history.replaceState(null, document.title, location.pathname + location.search);
+    if (encoded.length > 2000000 || !/^[A-Za-z0-9_-]+$/.test(encoded)) throw new Error('Invalid ECC batch handoff.');
+    const result = await chrome.runtime.sendMessage({type: 'PS_BATCH_START',
+      payload: JSON.parse(decodeBase64Url(encoded))});
+    if (!result?.ok) throw new Error(result?.error || 'Could not start the ECC batch.');
+    return true;
+  }
+
+  function assertBatchStudent(state, form) {
+    if (!/^001\d+$/.test(state.studentFrn || '')) throw new Error('The batch has no verified student context.');
+    const current = new URL(location.href);
+    const supplied = current.searchParams.get(form ? 'studentfrn' : 'frn');
+    const hidden = form ? [...form.querySelectorAll('input')].filter(c => c.name?.toLowerCase() === 'studentfrn') : [];
+    // Saved edit links contain only the log FRN. PowerSchool binds the student
+    // in the form's summary destination instead of a hidden studentfrn field.
+    const action = form ? new URL(form.action || location.href, location.href) : null;
+    const actionStudent = action?.origin === location.origin &&
+      action.pathname.toLowerCase() === '/teachers/studentpages/stride_log_summary.html'
+      ? action.searchParams.get('frn') : null;
+    if (hidden.length > 1 || (supplied && supplied !== state.studentFrn) ||
+        (actionStudent && actionStudent !== state.studentFrn) ||
+        hidden.some(c => c.value !== state.studentFrn) || (!supplied && !hidden.length && !actionStudent)) {
+      throw new Error('PowerSchool student context does not match this batch entry.');
+    }
+  }
+
+  function savedLogLinks() {
+    const records = new Map();
+    for (const link of document.querySelectorAll('a[href]')) {
+      const url = new URL(link.getAttribute('href'), location.href);
+      const id = url.searchParams.get('frn') || '';
+      if (url.origin === location.origin && url.pathname.toLowerCase() === '/teachers/log.html' &&
+          /^008\d+$/.test(id) && Number(id.slice(3)) > 0) records.set(id, {id, url: url.href});
+    }
+    return [...records.values()];
+  }
+
+  function savedFieldName(name, logId) {
+    // New UF controls use record -1; saved controls use the numeric log ID.
+    return /^UF-\d{6}-1$/.test(name) ? name.slice(0, -2) + logId.slice(3) : name;
+  }
+
+  async function verifySavedBatchLog(state) {
+    if (state.phase === 'submitting') {
+      if (!location.pathname.toLowerCase().endsWith('/teachers/studentpages/stride_log_summary.html')) {
+        throw new Error('Submit did not return to Log Entries. Check this tab; the extension will not submit again.');
+      }
+      assertBatchStudent(state);
+      if (!Array.isArray(state.priorLogIds)) throw new Error('The original log list was not recorded.');
+      const record = await waitFor(() => {
+        const fresh = savedLogLinks().filter(record => !state.priorLogIds.includes(record.id));
+        if (fresh.length > 1) throw new Error('More than one new log appeared. Check the saved log manually.');
+        return fresh[0];
+      }, 10000, 100, true);
+      state.phase = 'verifying'; state.savedLogId = record.id;
+      saveECCState(state);
+      location.assign(record.url);
+      return;
+    }
+    if (new URL(location.href).searchParams.get('frn') !== state.savedLogId) throw new Error('PowerSchool opened a different saved log.');
+    const logType = await waitFor(() => document.getElementById('logtype'));
+    const note = await waitFor(() => document.querySelector('textarea[name="' + savedFieldName('UF-008009-1', state.savedLogId) + '"]'));
+    const form = note.closest('form');
+    if (!form) throw new Error('The saved log form is unavailable.');
+    assertBatchStudent(state, form);
+    if (logType.value !== state.prepared.typeValue ||
+        document.querySelector('select[name="subtype"]')?.value !== state.prepared.subtypeValue ||
+        normalize(note.value) !== normalize(state.prepared.note)) {
+      throw new Error('The saved log does not match the prepared note or contact choices. Check it manually.');
+    }
+    const controls = [...form.querySelectorAll('input, select')];
+    for (const name of state.prepared.dateFields) {
+      const savedName = savedFieldName(name, state.savedLogId);
+      const matches = controls.filter(c => c.name === savedName || c.id === savedName);
+      if (matches.length !== 1 || comparableDate(matches[0].value) !== comparableDate(state.date)) {
+        throw new Error('The saved log date could not be verified.');
+      }
+    }
+    for (const {name, value} of state.settings?.extraDropdowns || []) {
+      const savedName = savedFieldName(name, state.savedLogId);
+      const matches = controls.filter(c => c.name === savedName || c.id === savedName);
+      if (matches.length !== 1 || matches[0].value !== value) throw new Error('A saved dropdown could not be verified.');
+    }
+    if (state.prepared.tagLabel) await selectConfiguredTag(logType, state.prepared.tagLabel, true);
+    await batchMessage(state, 'PS_BATCH_SAVED', {reviewUrl: location.href, studentFrn: state.studentFrn});
+    clearECCState();
+    setECCButton('Saved & verified — review or edit this log', 'ready');
+  }
+
+  async function submitBatchLog(state, note, selections, dateFields, tagLabel) {
+    const form = note.closest('form');
+    if (!form) throw new Error('The PowerSchool log form is unavailable.');
+    assertBatchStudent(state, form);
+    const id = new URL(location.href).searchParams.get('frn') || '';
+    if (/^008\d+$/.test(id) && Number(id.slice(3)) > 0) throw new Error('Refusing to automatically submit an existing log.');
+    if (!Array.isArray(state.priorLogIds)) throw new Error('The original log list was not recorded.');
+    const buttons = [...form.querySelectorAll('#btnSubmit')];
+    const submit = buttons.find(button => !button.disabled && button.getAttribute('aria-disabled') !== 'true');
+    // PowerSchool repeats the same Submit control above and below the form.
+    // Accept equivalent controls for this form, then click only the first one.
+    const signature = button => JSON.stringify([button.name || '', button.value || '',
+      ...['formaction', 'formmethod', 'formtarget'].map(name => button.getAttribute(name))]);
+    if (!submit || buttons.some(button => button.closest('form') !== form ||
+        String(button.type).toLowerCase() !== 'submit' || signature(button) !== signature(submit))) {
+      throw new Error('PowerSchool Submit is missing, ambiguous, or disabled.');
+    }
+    const action = new URL(form.action || location.href, location.href);
+    if (action.origin !== location.origin || !action.pathname.toLowerCase().startsWith('/teachers/')) {
+      throw new Error('The log form has an unexpected submission destination.');
+    }
+    for (const name of ['formaction', 'formmethod', 'formtarget']) {
+      if (submit.getAttribute(name)) throw new Error('PowerSchool Submit overrides the expected form submission.');
+    }
+    if (form.checkValidity && !form.checkValidity()) throw new Error('PowerSchool requires another field before submitting.');
+    state.prepared = {typeValue: selections.typeValue, subtypeValue: selections.subtypeValue,
+      note: String(note.value), dateFields: [...new Set(dateFields)], tagLabel};
+    state.phase = 'submitting';
+    saveECCState(state);
+    // The durable claim happens before the click. Refreshes, duplicate events,
+    // and uncertain responses cannot claim another submission for this entry.
+    await batchMessage(state, 'PS_BATCH_CLAIM', {studentFrn: state.studentFrn});
+    setECCButton('Submitting log — waiting to verify the saved entry');
+    submit.click();
+    setTimeout(() => {
+      if (loadECCState()?.phase === 'submitting') failECC('Submission has not been confirmed. Check this tab before doing anything else. No retry was made.');
+    }, 15000);
   }
 
   // A Parent Contact handoff can carry another workflow's name (for example
@@ -744,6 +887,14 @@
   }
 
   function failECC(message) {
+    const pending = loadECCState();
+    if (pending?.batch) {
+      batchMessage(pending, 'PS_BATCH_FAILED').catch(() => {});
+      pending.phase = 'failed'; saveECCState(pending);
+      setECCButton('Batch stopped — check this log', 'setup');
+      showPersistentError('ECC batch stopped', message + '\n\nLater entries were not started. Check this log before continuing manually.');
+      return;
+    }
     const failed = loadECCState();
     const kind = getWorkflowLabel(failed?.kind || 'ECC', failed?.outcome);
     console.error('[PowerSchool ' + kind + ']', message);
@@ -1061,7 +1212,7 @@
     return !!visibleAttempt && visibleAttempt[1] === attempt[1];
   }
 
-  async function selectConfiguredTag(logType, configuredLabel) {
+  async function selectConfiguredTag(logType, configuredLabel, verifyOnly = false) {
     const label = normalize(configuredLabel);
     if (!label) return;
     const scope = logType.closest?.('form') || document;
@@ -1104,7 +1255,7 @@
       throw new Error('PowerSchool tag "' + label + '" ' +
         (matches.length ? 'is ambiguous.' : 'is unavailable.'));
     }
-    matches[0].choose();
+    if (!verifyOnly) matches[0].choose();
     await wait(100);
     if (!matches[0].selected()) {
       throw new Error('PowerSchool did not accept tag "' + label + '".');
@@ -1280,7 +1431,12 @@
       });
     }
 
-    // Clear student/note payload before teacher review.
+    if (state.batch) {
+      await submitBatchLog(state, templatedNoteBox, selections, dateFields, tagLabel);
+      return;
+    }
+
+    // Clear individual student/note payload before teacher review.
     clearECCState();
 
     templatedNoteBox.scrollIntoView({
@@ -1295,7 +1451,7 @@
       'ready'
     );
 
-    // IMPORTANT: Never click btnSubmit here.
+    // Individual handoffs never click Submit.
   }
 
   // ============================================================
@@ -1343,6 +1499,19 @@
     if (!state) {
       return;
     }
+    if (state.batch) {
+      if (state.phase === 'failed') return;
+      try {
+        if (state.phase === 'submitting' || state.phase === 'verifying') {
+          await verifySavedBatchLog(state);
+          return;
+        }
+        await batchMessage(state, 'PS_BATCH_GUARD');
+      } catch (error) {
+        failECC(error?.message || String(error));
+        return;
+      }
+    }
 
     const kind = ['DEMOGRAPHICS', 'SCC', 'PARENT'].includes(state.kind)
       ? state.kind : 'ECC';
@@ -1364,7 +1533,7 @@
 
     // Authentication is complete. Same-origin PowerSchool navigation keeps
     // sessionStorage, so the cross-tab SSO backup is no longer needed.
-    await chrome.storage.local.remove(PENDING_HANDOFF_STORAGE_KEY).catch(() => {});
+    if (!state.batch) await chrome.storage.local.remove(PENDING_HANDOFF_STORAGE_KEY).catch(() => {});
 
     state.stepCount = Number(state.stepCount || 0) + 1;
     saveECCState(state);
@@ -1406,6 +1575,16 @@
         if (kind === 'DEMOGRAPHICS') {
           throw new Error('PowerSchool opened a log form instead of student Demographics.');
         }
+        if (state.batch) {
+          const form = document.querySelector(ECC_NOTE_SELECTOR)?.closest('form');
+          if (!form) throw new Error('The new log form is unavailable.');
+          assertBatchStudent(state, form);
+          const recordId = new URL(location.href).searchParams.get('frn') || '';
+          if (/^008\d+$/.test(recordId) && Number(recordId.slice(3)) > 0) {
+            throw new Error('PowerSchool opened an existing log instead of a new log. Nothing was changed.');
+          }
+          if (!Array.isArray(state.priorLogIds)) throw new Error('The original log list was not recorded.');
+        }
         setECCButton(
           `${workflowLabel} · ${state.studentNumber} · preparing log`
         );
@@ -1432,6 +1611,16 @@
           10000,
           100
         );
+
+        if (state.batch) {
+          assertBatchStudent(state);
+          const target = new URL(newLogUrl, location.href);
+          if (target.origin !== location.origin || target.searchParams.get('studentfrn') !== state.studentFrn) {
+            throw new Error('The new log link belongs to a different student.');
+          }
+          state.priorLogIds = savedLogLinks().map(record => record.id);
+          saveECCState(state);
+        }
 
         console.log(
           '[PowerSchool ECC] New Log URL:',
@@ -1530,6 +1719,16 @@
           );
         }
 
+        if (state.batch) {
+          const target = new URL(studentLink.href, location.href);
+          if (target.origin !== location.origin || !target.pathname.toLowerCase().startsWith('/teachers/studentpages/') ||
+              !/^001\d+$/.test(target.searchParams.get('frn') || '')) {
+            throw new Error('PowerSchool did not provide a verifiable student-information link.');
+          }
+          state.studentFrn = target.searchParams.get('frn');
+          saveECCState(state);
+        }
+
         // Force same-tab navigation so workflow state survives. The next
         // student page supplies its own Log Entries or Demographics link.
         setECCButton(
@@ -1600,8 +1799,9 @@
   }
 
   async function startPowerSchoolHandoff_() {
+    if (location.hash.startsWith('#eccbatch=')) { await importBatchFromHash(); return; }
     const imported = importPowerSchoolPayloadFromHash();
-    if (imported) await persistPendingHandoff_(imported);
+    if (imported && !imported.batch) await persistPendingHandoff_(imported);
 
     // Some SSO flows finish in a different tab or browser document, which
     // loses sessionStorage. Restore the most recent short-lived handoff from
@@ -1621,10 +1821,11 @@
     if (pending) continueECCWorkflow();
   }
 
-  startPowerSchoolHandoff_().catch(() => {
+  startPowerSchoolHandoff_().catch(error => {
     showPersistentError(
       'PowerSchool handoff could not start',
-      'Reload this PowerSchool tab and try the Teacher Tools action again.'
+      (error?.message || 'Could not read the handoff.') + '\nReload this PowerSchool tab and try the Teacher Tools action again.'
     );
   });
 })();
+
